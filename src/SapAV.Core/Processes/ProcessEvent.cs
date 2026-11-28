@@ -57,7 +57,8 @@ public readonly record struct ProcessKey(int ProcessId, DateTimeOffset StartTime
 /// command line is itself a signal.</param>
 /// <param name="SessionId">Terminal Services session, or null when unknown.</param>
 /// <param name="UserSid">The token user's SID string, or null when unknown.</param>
-/// <param name="IntegrityLevel">The token's integrity level.</param>
+/// <param name="IntegrityLevel">The token's integrity level. For a start whose live process gave none (it already exited, or
+/// its token can't be read), the start event's own mandatory label, which is as untrusted as the event's image name.</param>
 /// <param name="Timestamp">When the event happened (stop: exit time; pre-existing: when the snapshot was taken).</param>
 /// <param name="ExitCode">Exit code, for <see cref="ProcessEventKind.Stopped"/> only.</param>
 /// <param name="ImagePathTruncated">True when <paramref name="ImagePath"/> was capped.</param>

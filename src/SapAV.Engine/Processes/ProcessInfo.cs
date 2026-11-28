@@ -244,6 +244,12 @@ public sealed class NativeProcessInfoReader : IProcessInfoReader
             return ProcessIntegrityLevel.Unknown;
         }
 
+        return IntegrityFromRid(rid);
+    }
+
+    /// <summary>Maps a mandatory label's RID (the last part of S-1-16-RID) to an integrity level.</summary>
+    internal static ProcessIntegrityLevel IntegrityFromRid(uint rid)
+    {
         return rid switch
         {
             < 0x1000 => ProcessIntegrityLevel.Untrusted,

@@ -159,6 +159,27 @@ public sealed class EtwProcessEventSourceTests
     }
 
     [Fact]
+    public async Task RawPayloadIdMismatch_IsCounted_AndTheEventIsStillDelivered()
+    {
+        var factory = new FakeSessionFactory();
+        using var source = Source(factory);
+        using var sub = source.Subscribe();
+        await source.StartAsync();
+        var session = factory.Last!;
+
+        // The raw bytes disagreed with TraceEvent's decoded IDs: no image name from them, but the start itself is real.
+        session.Feed(new KernelProcessRecord(ProcessEventKind.Started, 50, 63, 50, T0, 1, null, T0, RawPayloadStatus: KernelProcessRawStatus.IdMismatch));
+        session.Feed(new KernelProcessRecord(ProcessEventKind.Started, 50, 64, 50, T0, 1, "ok.exe", T0, RawPayloadStatus: KernelProcessRawStatus.Parsed));
+
+        var mismatched = await sub.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        var parsed = await sub.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal((63, null), (mismatched.ProcessId, mismatched.ImagePath));
+        Assert.Equal("ok.exe", parsed.ImagePath);
+        Assert.Equal(1, source.RawPayloadMismatches);
+        Assert.Equal(0, source.Status.RejectedEvents);
+    }
+
+    [Fact]
     public void HealthAlert_ProcessEventsUnavailable_IsEvent9012_IndicatorBlocking()
     {
         var alert = SapAV.Engine.Alerts.ScanAlerts.ProcessEventsUnavailable("the ETW session ended.", DateTimeOffset.UnixEpoch);

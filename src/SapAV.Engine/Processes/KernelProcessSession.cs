@@ -79,7 +79,13 @@ public sealed class TraceEventKernelProcessSessionFactory : IKernelProcessSessio
         }
     }
 
-    public IKernelProcessSession Create(string name, int bufferSizeMB) => new TraceEventKernelProcessSession(name, bufferSizeMB);
+    public IKernelProcessSession Create(string name, int bufferSizeMB) => new TraceEventKernelProcessSession(name, bufferSizeMB, Capture);
+
+    /// <summary>
+    /// Test hook (CI diagnostics for the real-ETW test): when set, sessions from this factory keep their latest raw records here.
+    /// Never set by the engine (<see cref="Instance"/> has none).
+    /// </summary>
+    internal KernelProcessRawCapture? Capture { get; init; }
 }
 
 /// <summary>
@@ -100,11 +106,13 @@ internal sealed class TraceEventKernelProcessSession : IKernelProcessSession
     public const int ProcessStopId = 2;
 
     private readonly TraceEventSession _session;
+    private readonly KernelProcessRawCapture? _capture;
     private int _stopped;
 
-    public TraceEventKernelProcessSession(string name, int bufferSizeMB)
+    public TraceEventKernelProcessSession(string name, int bufferSizeMB, KernelProcessRawCapture? capture = null)
     {
         Name = name;
+        _capture = capture;
         _session = new TraceEventSession(name, TraceEventSessionOptions.Create)
         {
             StopOnDispose = true,
@@ -144,6 +152,7 @@ internal sealed class TraceEventKernelProcessSession : IKernelProcessSession
         ArgumentNullException.ThrowIfNull(onRecord);
         ArgumentNullException.ThrowIfNull(onError);
         var source = _session.Source;
+        var capture = _capture;
         source.Dynamic.All += data => KernelProcessDispatch.Deliver(() =>
         {
             if (data.ProviderGuid != ProviderGuid)
@@ -153,7 +162,7 @@ internal sealed class TraceEventKernelProcessSession : IKernelProcessSession
 
             int id = (int)data.ID;
             return id is ProcessStartId or ProcessStopId
-                ? Extract(data, id == ProcessStartId ? ProcessEventKind.Started : ProcessEventKind.Stopped)
+                ? Extract(data, id == ProcessStartId ? ProcessEventKind.Started : ProcessEventKind.Stopped, capture)
                 : null;
         }, onRecord, onError);
         source.Process();
@@ -190,24 +199,34 @@ internal sealed class TraceEventKernelProcessSession : IKernelProcessSession
 
     /// <summary>
     /// The header's process ID is the logging process's (kept for the forgery checks); the subject process is in the payload. A
-    /// missing payload ProcessID stays null (L1): the mapper rejects it instead of trusting the header.
+    /// missing payload ProcessID stays null (L1): the mapper rejects it instead of trusting the header. TraceEvent gives the
+    /// v3+ start event's MandatoryLabel (win:SID) an unknown size and so can't decode the ImageName after it: a start without a
+    /// decoded image name is completed from the raw payload (<see cref="KernelProcessStartPayload.CompleteStart"/>).
     /// </summary>
-    private static KernelProcessRecord Extract(TraceEvent data, ProcessEventKind kind)
+    private static KernelProcessRecord Extract(TraceEvent data, ProcessEventKind kind, KernelProcessRawCapture? capture)
     {
         var timestamp = KernelProcessPayload.ToUtc(data.TimeStamp) ?? DateTimeOffset.UtcNow;
         int header = data.ProcessID;
         int? pid = KernelProcessPayload.ToInt32(data.PayloadByName("ProcessID"));
         var create = KernelProcessPayload.ToUtc(data.PayloadByName("CreateTime"));
-        var image = data.PayloadByName("ImageName") as string;
+        object? decodedImage = data.PayloadByName("ImageName");
+        byte[]? payload = null;
+        KernelProcessRecord record;
         if (kind == ProcessEventKind.Started)
         {
-            return new KernelProcessRecord(kind, header, pid, KernelProcessPayload.ToInt32(data.PayloadByName("ParentProcessID")), create,
-                KernelProcessPayload.ToInt32(data.PayloadByName("SessionID")), image, timestamp);
+            record = new KernelProcessRecord(kind, header, pid, KernelProcessPayload.ToInt32(data.PayloadByName("ParentProcessID")), create,
+                KernelProcessPayload.ToInt32(data.PayloadByName("SessionID")), decodedImage as string, timestamp);
+            record = KernelProcessStartPayload.CompleteStart(record, data.Version, () => payload ??= data.EventData());
+        }
+        else
+        {
+            var exit = KernelProcessPayload.ToUtc(data.PayloadByName("ExitTime"));
+            record = new KernelProcessRecord(kind, header, pid, null, create, null, decodedImage as string, exit ?? timestamp,
+                KernelProcessPayload.ToInt32(data.PayloadByName("ExitCode")));
         }
 
-        var exit = KernelProcessPayload.ToUtc(data.PayloadByName("ExitTime"));
-        return new KernelProcessRecord(kind, header, pid, null, create, null, image, exit ?? timestamp,
-            KernelProcessPayload.ToInt32(data.PayloadByName("ExitCode")));
+        capture?.Record(record, data.Version, payload ?? data.EventData(), data.PayloadNames, decodedImage); // tests only
+        return record;
     }
 }
 

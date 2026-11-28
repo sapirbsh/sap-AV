@@ -9,6 +9,10 @@ namespace SapAV.Engine.Processes;
 /// <param name="HeaderProcessId">The event header's process ID: the process that logged the event (the creator for a start,
 /// the exiting process for a stop).</param>
 /// <param name="ProcessId">The payload's subject process ID, or null when it is missing (such an event is rejected).</param>
+/// <param name="IntegrityLevel">A start's mandatory label (v3+), read from the raw payload together with the image name
+/// (<see cref="KernelProcessStartPayload"/>). As untrusted as the image name: the mapper prefers the live token's level.</param>
+/// <param name="RawPayloadStatus">Set when the start's image name had to be read from the raw payload because TraceEvent couldn't
+/// decode it: the result of that parse. Null when no raw parse was needed or possible.</param>
 public sealed record KernelProcessRecord(
     ProcessEventKind Kind,
     int HeaderProcessId,
@@ -18,7 +22,9 @@ public sealed record KernelProcessRecord(
     int? SessionId,
     string? ImageName,
     DateTimeOffset Timestamp,
-    int? ExitCode = null);
+    int? ExitCode = null,
+    ProcessIntegrityLevel IntegrityLevel = ProcessIntegrityLevel.Unknown,
+    KernelProcessRawStatus? RawPayloadStatus = null);
 
 /// <summary>Why a <see cref="KernelProcessRecord"/> was dropped (E8 review H1 / L1).</summary>
 public enum KernelProcessRejection
@@ -63,9 +69,10 @@ public enum KernelProcessRejection
 /// system-logger session: only the kernel can log those, and they carry the command line too.
 /// </para>
 /// <para>
-/// A start event has no command line, user or integrity level, so the live process is queried (<see cref="IProcessInfoReader"/>);
-/// that answer is used only if its creation time matches the event's, so a PID that was already reused never lends another
-/// process's details.
+/// A start event has no command line or user, so the live process is queried (<see cref="IProcessInfoReader"/>); that answer
+/// is used only if its creation time matches the event's, so a PID that was already reused never lends another process's
+/// details. The live token's integrity level wins; the event's own mandatory label (v3+, untrusted like its image name) is
+/// used only when the live process gave none (it already exited, or its token can't be read).
 /// </para>
 /// </remarks>
 public sealed class KernelProcessEventMapper
@@ -112,9 +119,10 @@ public sealed class KernelProcessEventMapper
 
         var (commandLine, truncated) = ProcessText.CommandLine(details?.CommandLine);
         var (livePath, livePathTruncated) = ProcessText.ImagePath(details?.ImagePath);
+        var integrity = details?.IntegrityLevel is { } live and not ProcessIntegrityLevel.Unknown ? live : record.IntegrityLevel;
         return new ProcessEvent(ProcessEventKind.Started, pid, record.ParentProcessId, record.CreateTime,
             livePath ?? imageFromEvent, commandLine, truncated, record.SessionId ?? details?.SessionId,
-            details?.UserSid, details?.IntegrityLevel ?? ProcessIntegrityLevel.Unknown, record.Timestamp, null,
+            details?.UserSid, integrity, record.Timestamp, null,
             livePath is not null ? livePathTruncated : imageTruncated, record.HeaderProcessId, parentMismatch);
     }
 

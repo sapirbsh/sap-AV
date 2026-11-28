@@ -49,6 +49,25 @@ public sealed class KernelProcessMappingTests
     }
 
     [Fact]
+    public void Start_TakesTheEventsIntegrityLevel_OnlyWhenTheLiveProcessGivesNone()
+    {
+        var record = new KernelProcessRecord(ProcessEventKind.Started, 7, 42, 7, T0, 1, @"C:\x\cmd.exe", T0, IntegrityLevel: ProcessIntegrityLevel.High);
+
+        // Already exited: only the event's mandatory label is known.
+        var exited = new KernelProcessEventMapper(new EtwProcessEventSourceTests.FixedInfo(), Paths.ToWin32).Map(record, out _);
+        Assert.Equal(ProcessIntegrityLevel.High, exited?.IntegrityLevel);
+
+        // Still running: the live token wins over the (forgeable) event; an unreadable token falls back to the event.
+        var info = new EtwProcessEventSourceTests.FixedInfo
+        {
+            [42] = new(T0, @"C:\x\cmd.exe", "cmd", 1, "S-1-5-21-9-9-9-1001", ProcessIntegrityLevel.Medium),
+        };
+        Assert.Equal(ProcessIntegrityLevel.Medium, new KernelProcessEventMapper(info, Paths.ToWin32).Map(record, out _)?.IntegrityLevel);
+        info[42] = info[42] with { IntegrityLevel = ProcessIntegrityLevel.Unknown };
+        Assert.Equal(ProcessIntegrityLevel.High, new KernelProcessEventMapper(info, Paths.ToWin32).Map(record, out _)?.IntegrityLevel);
+    }
+
+    [Fact]
     public void ParentMismatchStart_ForANonexistentProcess_IsRejected()
     {
         var mapper = new KernelProcessEventMapper(new EtwProcessEventSourceTests.FixedInfo(), Paths.ToWin32);

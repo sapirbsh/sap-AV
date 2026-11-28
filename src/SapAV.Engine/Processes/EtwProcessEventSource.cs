@@ -50,6 +50,7 @@ public sealed class EtwProcessEventSource : IProcessEventSource
     private volatile bool _stopping;
     private long _lastLostPoll;
     private long _errors;
+    private long _rawPayloadMismatches;
     private bool _disposed;
 
     public EtwProcessEventSource(IOptions<ProcessEventSourceOptions> options, ILogger<EtwProcessEventSource> logger, TimeProvider time)
@@ -85,6 +86,13 @@ public sealed class EtwProcessEventSource : IProcessEventSource
 
     /// <summary>Events that failed while being decoded or handled (logged at most once per 1000).</summary>
     public long Errors => Interlocked.Read(ref _errors);
+
+    /// <summary>
+    /// Start events whose raw payload carried other process IDs than TraceEvent decoded, so their image name wasn't read from it
+    /// (<see cref="KernelProcessStartPayload"/>; logged at most once per 1000). Should stay 0: anything else means the payload
+    /// layout isn't the expected one. The event itself is still delivered.
+    /// </summary>
+    public long RawPayloadMismatches => Interlocked.Read(ref _rawPayloadMismatches);
 
     public ProcessEventSourceStatus Status
     {
@@ -320,6 +328,13 @@ public sealed class EtwProcessEventSource : IProcessEventSource
 
     private void OnRecord(KernelProcessRecord record)
     {
+        if (record.RawPayloadStatus == KernelProcessRawStatus.IdMismatch
+            && Interlocked.Increment(ref _rawPayloadMismatches) % 1000 == 1)
+        {
+            _logger.LogWarning("The raw payload of a process start event (PID {Pid}) carried other process IDs than its decoded fields; "
+                + "its image name wasn't read from it ({Count} so far)", record.ProcessId, RawPayloadMismatches);
+        }
+
         var processEvent = _mapper.Map(record, out var rejection);
         if (processEvent is null)
         {
