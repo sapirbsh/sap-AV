@@ -181,14 +181,27 @@ public sealed class Sha256HasherFileTests : IDisposable
     [Fact]
     public async Task CancellationDuringFileHashing_Throws()
     {
-        // 8 MiB through a 16-byte buffer is ~500k reads, far longer than the timer. The loop checks the
-        // token every iteration, so this works even if reads complete synchronously.
-        var path = _dir.WriteFile("long.bin", RandomBytes(8 * 1024 * 1024));
+        // Cancelled from the read hook once some bytes are in, not by a timer: on a fast CI runner the whole hash used to
+        // finish before a 20 ms timer fired. The loop checks the token every iteration, so the next read must throw.
+        var path = _dir.WriteFile("long.bin", RandomBytes(64 * 1024));
         using var cts = new CancellationTokenSource();
-        cts.CancelAfter(TimeSpan.FromMilliseconds(20));
-        var hasher = new Sha256Hasher(bufferSize: 16);
+        long bytesAtCancel = -1;
+        var hasher = new Sha256Hasher(bufferSize: 16)
+        {
+            BeforeReadHook = bytesSoFar =>
+            {
+                if (bytesSoFar > 0 && bytesAtCancel < 0)
+                {
+                    bytesAtCancel = bytesSoFar;
+                    cts.Cancel();
+                }
+
+                return Task.CompletedTask;
+            },
+        };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hasher.HashFileAsync(path, cts.Token));
+        Assert.InRange(bytesAtCancel, 1, 64 * 1024 - 1); // cancelled partway through, not before or after the hash
     }
 
     [Fact]
